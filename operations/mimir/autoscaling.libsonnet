@@ -480,7 +480,39 @@
                // up or down unexpectedly. See https://keda.sh/docs/2.13/scalers/prometheus/ for more info.
                ignore_null_values: false,
              },
-           ] else []) + extra_triggers,
+           ] else [
+             {
+               // This trigger prevents premature scale-down when pods are being OOM-killed. If any pod has been
+               // OOM-killed in the last 15 minutes, the query returns 1, which with metric_type "Value" gets
+               // multiplied by the current pod count, ensuring HPA maintains at least the current replica count.
+               // When no OOM kills occur, it returns 0, making this trigger inactive (other triggers determine scaling).
+               metric_name: '%s%s_oom_protection_hpa_%s' %
+                            ([if with_cortex_prefix then 'cortex_' else ''] + [std.strReplace(name, '-', '_'), $._config.namespace]),
+               query: queryWithWeight(|||
+                 # Return 1 if any pods OOM-ed within the last 15 minutes.
+                 max (
+                   max by (pod) (
+                     kube_pod_container_status_last_terminated_reason{
+                       container="%(container)s",
+                       namespace="%(namespace)s",
+                       reason="OOMKilled"%(extra_matchers)s
+                     }
+                   )
+                   and
+                   max by (pod) (
+                     changes(kube_pod_container_status_restarts_total{
+                       container="%(container)s",
+                       namespace="%(namespace)s"%(extra_matchers)s
+                     }[15m]) > 0
+                   )
+                 ) or vector(0)
+               ||| % queryParameters, weight),
+               threshold: '1',
+               metric_type: 'Value',
+               // Disable ignoring null values to ensure the trigger properly pauses when metrics are unavailable
+               ignore_null_values: false,
+             },
+           ]) + extra_triggers,
     },
   ),
 
