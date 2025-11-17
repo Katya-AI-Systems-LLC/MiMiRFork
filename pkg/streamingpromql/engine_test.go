@@ -3763,24 +3763,39 @@ func TestQueryStats(t *testing.T) {
 			expectedTotalSamplesWithMQE:        1,
 			expectedTotalSamplesPerStepWithMQE: []int64{1},
 		},
+		"common subexpression elimination inside subquery, instant query": {
+			expr:                               `sum_over_time((sum(dense_series))[5m:1m]) + sum_over_time((count(dense_series))[5m:1m])`,
+			isInstantQuery:                     true,
+			expectedTotalSamples:               10,
+			expectedTotalSamplesPerStep:        []int64{10},
+			expectedTotalSamplesWithMQE:        5,
+			expectedTotalSamplesPerStepWithMQE: []int64{5},
+		},
+		"common subexpression elimination inside subquery, range query": {
+			expr:                               `sum_over_time((sum(dense_series))[5m:1m]) + sum_over_time((count(dense_series))[5m:1m])`,
+			expectedTotalSamples:               90,
+			expectedTotalSamplesPerStep:        []int64{2, 4, 6, 8, 10, 10, 10, 10, 10, 10, 10},
+			expectedTotalSamplesWithMQE:        45,
+			expectedTotalSamplesPerStepWithMQE: []int64{1, 2, 3, 4, 5, 5, 5, 5, 5, 5, 5},
+		},
 		// Three tests below cover PQE bug: sample counting is incorrect when subqueries with range vector selectors are wrapped in functions.
 		// In MQE it's fixed, so that's why cases have a skipCompareWithPrometheus set.
 		// See this for details: https://github.com/prometheus/prometheus/issues/16638
-		"subquery with ranged vector selector": {
+		"subquery with range vector selector": {
 			expr:                        `rate(dense_series[1m30s])[5m:1m]`,
 			expectedTotalSamples:        10,
 			isInstantQuery:              true,
 			expectedTotalSamplesPerStep: []int64{10},
 			skipCompareWithPrometheus:   "Prometheus undercounts samples when range vector selector wrapped in function inside subquery",
 		},
-		"aggregation over subquery with ranged vector selector": {
+		"aggregation over subquery with range vector selector": {
 			expr:                        `max_over_time(rate(dense_series[1m30s])[5m:1m])`,
 			expectedTotalSamples:        10,
 			isInstantQuery:              true,
 			expectedTotalSamplesPerStep: []int64{10},
 			skipCompareWithPrometheus:   "Prometheus undercounts samples when range vector selector wrapped in function inside subquery",
 		},
-		"aggregation over subquery with ranged vector selector, range query": {
+		"aggregation over subquery with range vector selector, range query": {
 			expr:                        `max_over_time(rate(dense_series[1m30s])[5m:1m])`,
 			expectedTotalSamples:        85,
 			expectedTotalSamplesPerStep: []int64{1, 3, 5, 7, 9, 10, 10, 10, 10, 10, 10},
@@ -3793,17 +3808,18 @@ func TestQueryStats(t *testing.T) {
 			prometheusSamplesStats := runQueryAndGetSamplesStats(t, prometheusEngine, testCase.expr, testCase.isInstantQuery)
 			if testCase.skipCompareWithPrometheus == "" {
 				require.Equal(t, testCase.expectedTotalSamples, prometheusSamplesStats.TotalSamples, "invalid test case: expected total samples does not match value from Prometheus' engine")
-				require.Equal(t, testCase.expectedTotalSamplesPerStep, prometheusSamplesStats.TotalSamplesPerStep, "invalid test case: expected per stepsamples does not match value from Prometheus' engine")
+				require.Equal(t, testCase.expectedTotalSamplesPerStep, prometheusSamplesStats.TotalSamplesPerStep, "invalid test case: expected per step samples does not match value from Prometheus' engine")
 			}
 
 			mimirSamplesStatsWithPlanning := runQueryAndGetSamplesStats(t, mimirEngine, testCase.expr, testCase.isInstantQuery)
-			if testCase.expectedTotalSamplesWithMQE != 0 {
-				require.Equal(t, testCase.expectedTotalSamplesWithMQE, mimirSamplesStatsWithPlanning.TotalSamples)
-				require.Equal(t, testCase.expectedTotalSamplesPerStepWithMQE, mimirSamplesStatsWithPlanning.TotalSamplesPerStep)
-			} else {
-				require.Equal(t, testCase.expectedTotalSamples, mimirSamplesStatsWithPlanning.TotalSamples)
-				require.Equal(t, testCase.expectedTotalSamplesPerStep, mimirSamplesStatsWithPlanning.TotalSamplesPerStep)
+
+			if testCase.expectedTotalSamplesWithMQE == 0 {
+				testCase.expectedTotalSamplesWithMQE = testCase.expectedTotalSamples
+				testCase.expectedTotalSamplesPerStepWithMQE = testCase.expectedTotalSamplesPerStep
 			}
+
+			require.Equal(t, testCase.expectedTotalSamplesWithMQE, mimirSamplesStatsWithPlanning.TotalSamples, "total samples from MQE does not match expected")
+			require.Equal(t, testCase.expectedTotalSamplesPerStepWithMQE, mimirSamplesStatsWithPlanning.TotalSamplesPerStep, "per-step samples from MQE does not match expected")
 		})
 	}
 }
